@@ -266,7 +266,7 @@
 	left: 0;
 	right: 0;
 	min-width: 280px;
-	z-index: 40;
+	z-index: 10000;
 	background: #fff;
 	border-radius: var(--tts-radius);
 	box-shadow: var(--tts-shadow);
@@ -309,7 +309,7 @@
 	top: calc(100% + 8px);
 	left: 0;
 	right: 0;
-	z-index: 40;
+	z-index: 10000;
 	background: #fff;
 	border-radius: var(--tts-radius);
 	box-shadow: var(--tts-shadow);
@@ -340,7 +340,23 @@
 }
 
 .tts-suggest li > button:hover {
-	background: rgba(49, 206, 193, 0.1) !important;
+	background: none !important;
+}
+
+.tts-sug-main {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+
+.tts-sug-flag {
+	width: 20px;
+	height: 20px;
+}
+
+.tts-sug-flag[hidden] {
+	display: none;
 }
 
 .tts-sug-name {
@@ -389,7 +405,7 @@
 	position: absolute;
 	top: calc(100% + 8px);
 	right: 0;
-	z-index: 40;
+	z-index: 10000;
 	background: #fff;
 	border-radius: var(--tts-radius);
 	box-shadow: var(--tts-shadow);
@@ -789,6 +805,11 @@
 	justify-content: center;
 	color: var(--e-global-color-6f8eb46) !important;
 	padding: 0 !important;
+}
+
+/* The bound `hidden` attribute must beat the display:flex above. */
+.tts-scroll-btn[hidden] {
+	display: none !important;
 }
 
 .tts-scroll-btn:hover {

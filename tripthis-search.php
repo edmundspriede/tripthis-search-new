@@ -41,6 +41,14 @@ final class TripThis_Search {
 		add_action( 'wp_ajax_tripthis_search', array( $this, 'ajax_search' ) );
 		add_action( 'wp_ajax_nopriv_tripthis_search', array( $this, 'ajax_search' ) );
 
+		// Keep the English `other_langs` term meta in sync with the term slug,
+		// and backfill existing terms once (so English searches match, LV site).
+		foreach ( array_keys( $this->get_taxonomies() ) as $destination_tax ) {
+			add_action( "created_{$destination_tax}", array( $this, 'sync_term_other_langs' ) );
+			add_action( "edited_{$destination_tax}", array( $this, 'sync_term_other_langs' ) );
+		}
+		add_action( 'admin_init', array( $this, 'maybe_backfill_other_langs' ) );
+
 		/*
 		 * Enqueue before wp_head when the page will render the shortcode.
 		 * When wp_is_block_theme() is true the import map is printed in
@@ -446,7 +454,10 @@ final class TripThis_Search {
 								<template data-wp-each--sug="state.form.suggestions" data-wp-each-key="context.sug.key">
 									<li>
 										<button type="button" data-wp-on--click="actions.pickSug">
-											<span class="tts-sug-name" data-wp-text="context.sug.name"></span>
+											<span class="tts-sug-main">
+												<img class="tts-flag tts-sug-flag" alt="" hidden data-wp-bind--hidden="!context.sug.flag" data-wp-bind--src="context.sug.flag" data-wp-bind--alt="context.sug.name">
+												<span class="tts-sug-name" data-wp-text="context.sug.name"></span>
+											</span>
 											<em class="tts-sug-tax" data-wp-text="context.sug.taxLabel"></em>
 										</button>
 									</li>
@@ -600,7 +611,7 @@ final class TripThis_Search {
 								data-wp-style--background-image="state.cardImage"
 								data-wp-bind--aria-label="context.offer.title"
                                                                 >
-                                                            <span class="tts-card-price" hidden data-wp-bind--hidden="!context.offer.price"><?php esc_html_e( 'Sākot no', 'tripthis-search' ); ?> <span data-wp-text="context.offer.price"></span></span>
+                                                            <span class="tts-card-price" hidden data-wp-bind--hidden="!context.offer.price"><?php esc_html_e( 'Sākot no', 'tripthis-search' ); ?> <span data-wp-text="context.offer.price"></span><span class="tts-price-cur">&euro;</span></span>
                                                             <button type="button" class="tts-details" data-wp-on--click="actions.openOffer"><?php esc_html_e( 'Atvērt...', 'tripthis-search' ); ?></button>
 
                                                         </div>
@@ -650,32 +661,57 @@ final class TripThis_Search {
 		}
 
 		$taxonomies = $this->get_taxonomies();
+		$common     = array(
+			'taxonomy'   => array_keys( $taxonomies ),
+			'hide_empty' => true,
+			'number'     => 10,
+			'orderby'    => 'count',
+			'order'      => 'DESC',
+		);
 
-		$terms = get_terms(
-			array(
-				'taxonomy'   => array_keys( $taxonomies ),
-				'name__like' => $term,
-				'hide_empty' => true,
-				'number'     => 10,
-				'orderby'    => 'count',
-				'order'      => 'DESC',
+		// Match the Latvian term name OR the English `other_langs` meta, so the
+		// Latvian-language taxonomy is searchable by English name too. Term
+		// queries can't OR a name search with a meta search, so run both and
+		// merge unique results.
+		$by_name = get_terms( array_merge( $common, array( 'name__like' => $term ) ) );
+		$by_meta = get_terms(
+			array_merge(
+				$common,
+				array(
+					'meta_query' => array(
+						array(
+							'key'     => $this->get_other_langs_key(),
+							'value'   => $term,
+							'compare' => 'LIKE',
+						),
+					),
+				)
 			)
 		);
+
+		$merged = array();
+		foreach ( array( $by_name, $by_meta ) as $set ) {
+			if ( is_wp_error( $set ) ) {
+				continue;
+			}
+			foreach ( $set as $t ) {
+				$merged[ $t->term_id ] = $t;
+			}
+		}
+		$merged = array_slice( $merged, 0, 10, true );
 
 		$flag_key = apply_filters( 'tripthis_search_flag_meta_key', 'country_flag' );
 
 		$items = array();
-		if ( ! is_wp_error( $terms ) ) {
-			foreach ( $terms as $t ) {
-				$items[] = array(
-					'key'      => $t->taxonomy . '-' . $t->term_id,
-					'id'       => $t->term_id,
-					'tax'      => $t->taxonomy,
-					'taxLabel' => isset( $taxonomies[ $t->taxonomy ] ) ? $taxonomies[ $t->taxonomy ] : $t->taxonomy,
-					'name'     => $t->name,
-					'flag'     => $this->flag_src( get_term_meta( $t->term_id, $flag_key, true ) ),
-				);
-			}
+		foreach ( $merged as $t ) {
+			$items[] = array(
+				'key'      => $t->taxonomy . '-' . $t->term_id,
+				'id'       => $t->term_id,
+				'tax'      => $t->taxonomy,
+				'taxLabel' => isset( $taxonomies[ $t->taxonomy ] ) ? $taxonomies[ $t->taxonomy ] : $t->taxonomy,
+				'name'     => $t->name,
+				'flag'     => $this->flag_src( get_term_meta( $t->term_id, $flag_key, true ) ),
+			);
 		}
 
 		wp_send_json_success( array( 'items' => $items ) );
@@ -876,7 +912,7 @@ final class TripThis_Search {
 	 * @return array List of { key, name, flag } rows.
 	 */
 	private function get_post_countries( $post_id ) {
-		$taxonomy = apply_filters( 'tripthis_search_country_taxonomy', 'country' );
+		$taxonomy = $this->get_country_taxonomy();
 		$flag_key = apply_filters( 'tripthis_search_flag_meta_key', 'country_flag' );
 
 		$terms = get_the_terms( $post_id, $taxonomy );
@@ -894,6 +930,99 @@ final class TripThis_Search {
 		}
 
 		return $out;
+	}
+
+	/* -------------------------------------------------------------------------
+	 * Country English names (other_langs)
+	 * ---------------------------------------------------------------------- */
+
+	/**
+	 * The country taxonomy slug (also used for destination flags).
+	 */
+	public function get_country_taxonomy() {
+		return apply_filters( 'tripthis_search_country_taxonomy', 'country' );
+	}
+
+	/**
+	 * Term meta key holding the English (and any other-language) names used to
+	 * make the Latvian-language taxonomy searchable by English name.
+	 */
+	public function get_other_langs_key() {
+		return apply_filters( 'tripthis_search_other_langs_meta_key', 'other_langs' );
+	}
+
+	/**
+	 * Derive an English country name from its slug ("united-states" → "United
+	 * States"). Country slugs on this site are the English names.
+	 *
+	 * @param string $slug Term slug.
+	 * @return string
+	 */
+	private function english_from_slug( $slug ) {
+		$slug = (string) $slug;
+		return '' === $slug ? '' : ucwords( str_replace( '-', ' ', $slug ) );
+	}
+
+	/**
+	 * Store the English name in the `other_langs` meta when a destination term
+	 * (country / city) is created or edited.
+	 *
+	 * @param int $term_id Term ID.
+	 */
+	public function sync_term_other_langs( $term_id ) {
+		$term = get_term( $term_id );
+		if ( ! $term || is_wp_error( $term ) ) {
+			return;
+		}
+		$english = $this->english_from_slug( $term->slug );
+		if ( '' !== $english ) {
+			update_term_meta( $term_id, $this->get_other_langs_key(), $english );
+		}
+	}
+
+	/**
+	 * Populate `other_langs` for destination terms (country / city) from their
+	 * slug — the slugs are the English names.
+	 *
+	 * @param bool $force Overwrite terms that already have a value.
+	 * @return int Number of terms updated.
+	 */
+	public function backfill_other_langs( $force = false ) {
+		$key   = $this->get_other_langs_key();
+		$terms = get_terms(
+			array(
+				'taxonomy'   => array_keys( $this->get_taxonomies() ),
+				'hide_empty' => false,
+			)
+		);
+		if ( is_wp_error( $terms ) ) {
+			return 0;
+		}
+
+		$updated = 0;
+		foreach ( $terms as $t ) {
+			if ( ! $force && '' !== (string) get_term_meta( $t->term_id, $key, true ) ) {
+				continue;
+			}
+			$english = $this->english_from_slug( $t->slug );
+			if ( '' !== $english ) {
+				update_term_meta( $t->term_id, $key, $english );
+				$updated++;
+			}
+		}
+		return $updated;
+	}
+
+	/**
+	 * One-time backfill of `other_langs`, guarded by an option so it runs once
+	 * (on the first admin request after activation/update).
+	 */
+	public function maybe_backfill_other_langs() {
+		if ( get_option( 'tripthis_other_langs_backfilled_v2' ) ) {
+			return;
+		}
+		$this->backfill_other_langs();
+		update_option( 'tripthis_other_langs_backfilled_v2', 1 );
 	}
 
 	/**
