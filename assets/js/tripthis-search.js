@@ -95,6 +95,20 @@ const { state } = store( 'tripthis/search', {
 			const { offer } = getContext();
 			return offer.image ? 'url("' + offer.image + '")' : 'none';
 		},
+		/** True when the current data-wp-each offer has country terms. */
+		get hasCountries() {
+			const { offer } = getContext();
+			return !! ( offer.countries && offer.countries.length );
+		},
+		/** True when the current data-wp-each offer has repeater date rows. */
+		get hasDates() {
+			const { offer } = getContext();
+			return !! ( offer.dates && offer.dates.length );
+		},
+		/** True when the current results were produced by the experience form. */
+		get isExperienceResults() {
+			return state.resultsType === 'experience';
+		},
 		get visibleResults() {
 			return state.results.slice( 0, state.visible );
 		},
@@ -270,6 +284,39 @@ const { state } = store( 'tripthis/search', {
 			rebuildCalendar( form );
 		},
 
+		/* ------------------------------------------------ calendar presets */
+
+		quickThisMonth() {
+			const form = state.forms[ getContext().type ];
+			const now = new Date();
+			// From today (past days are unavailable) to the end of this month.
+			applyQuickRange(
+				form,
+				now,
+				new Date( now.getFullYear(), now.getMonth() + 1, 0 )
+			);
+		},
+
+		quickNextMonth() {
+			const form = state.forms[ getContext().type ];
+			const now = new Date();
+			applyQuickRange(
+				form,
+				new Date( now.getFullYear(), now.getMonth() + 1, 1 ),
+				new Date( now.getFullYear(), now.getMonth() + 2, 0 )
+			);
+		},
+
+		quickWeekend() {
+			const form = state.forms[ getContext().type ];
+			const now = new Date();
+			// Upcoming Saturday → Sunday (today if it is already Saturday).
+			const toSat = ( 6 - now.getDay() + 7 ) % 7;
+			const sat = new Date( now.getFullYear(), now.getMonth(), now.getDate() + toSat );
+			const sun = new Date( sat.getFullYear(), sat.getMonth(), sat.getDate() + 1 );
+			applyQuickRange( form, sat, sun );
+		},
+
 		/* ---------------------------------------------------------- guests */
 
 		setAdults( event ) {
@@ -293,6 +340,7 @@ const { state } = store( 'tripthis/search', {
 			state.loading = true;
 			state.searched = false;
 			state.resultsOpen = true;
+			state.resultsType = type;
 			state.visible = 5;
 			state.results = [];
 			state.total = 0;
@@ -437,6 +485,19 @@ function rebuildCalendar( form ) {
 
 	const now = new Date();
 	form.prevDisabled = y === now.getFullYear() && m === now.getMonth();
+}
+
+/**
+ * Apply a calendar preset: set the range, jump the visible months to the
+ * start date, refresh the label/grid and close the dropdown.
+ */
+function applyQuickRange( form, fromDate, toDate ) {
+	form.dateFrom = ymd( fromDate );
+	form.dateTo = ymd( toDate );
+	form.calBase = { y: fromDate.getFullYear(), m: fromDate.getMonth() };
+	updateDateLabel( form );
+	rebuildCalendar( form );
+	form.calOpen = false;
 }
 
 function updateDateLabel( form ) {

@@ -187,6 +187,29 @@ final class TripThis_Search {
 	}
 
 	/**
+	 * Offer type => ACF-style price repeater config. When a type is listed
+	 * here, its date search targets the repeater's start subfield (matched in
+	 * PHP, since repeater rows use dynamic meta keys) and cards list every row.
+	 *
+	 * @param string $type Offer type key.
+	 * @return array|null { field, start, end } or null.
+	 */
+	public function get_price_repeater( $type ) {
+		$map = apply_filters(
+			'tripthis_search_price_repeater',
+			array(
+				'experience' => array(
+					'field' => 'prices',
+					'start' => 'datestart_',
+					'end'   => 'dateend_',
+				),
+			)
+		);
+
+		return isset( $map[ $type ] ) ? $map[ $type ] : null;
+	}
+
+	/**
 	 * Meta keys holding guest capacity for packages.
 	 * Disabled by default (no capacity meta exists on packages yet) —
 	 * return e.g. array( 'adults' => 'max_adults', 'children' => 'max_children' )
@@ -271,6 +294,7 @@ final class TripThis_Search {
 				'ajaxUrl'    => admin_url( 'admin-ajax.php' ),
 				'nonce'      => wp_create_nonce( self::NONCE_KEY ),
 				'activeTab'  => 'experience',
+				'resultsType' => '',
 				'results'    => array(),
 				'total'      => 0,
 				'visible'    => 5,
@@ -496,6 +520,11 @@ final class TripThis_Search {
 									</div>
 								</template>
 							</div>
+							<div class="tts-cal-quick">
+								<button type="button" class="tts-cal-quick-btn" data-wp-on--click="actions.quickThisMonth"><?php esc_html_e( 'Šomēnes', 'tripthis-search' ); ?></button>
+								<button type="button" class="tts-cal-quick-btn" data-wp-on--click="actions.quickNextMonth"><?php esc_html_e( 'Nākošais mēnesis', 'tripthis-search' ); ?></button>
+								<button type="button" class="tts-cal-quick-btn" data-wp-on--click="actions.quickWeekend"><?php esc_html_e( 'Nedēļas nogale', 'tripthis-search' ); ?></button>
+							</div>
 						</div>
 					</div>
 
@@ -565,17 +594,31 @@ final class TripThis_Search {
 				</div>
 				<div class="tts-results-scroll" data-wp-bind--hidden="state.loading" data-wp-on--scroll="actions.onResultsScroll">
 					<template data-wp-each--offer="state.visibleResults" data-wp-each-key="context.offer.id">
-						<article class="tts-card">
+						<article class="tts-card" data-wp-class--tts-card-experience="state.isExperienceResults">
 							<div
 								class="tts-card-img" role="img"
 								data-wp-style--background-image="state.cardImage"
 								data-wp-bind--aria-label="context.offer.title"
                                                                 >
+                                                            <span class="tts-card-price" hidden data-wp-bind--hidden="!context.offer.price"><?php esc_html_e( 'Sākot no', 'tripthis-search' ); ?> <span data-wp-text="context.offer.price"></span></span>
                                                             <button type="button" class="tts-details" data-wp-on--click="actions.openOffer"><?php esc_html_e( 'Atvērt...', 'tripthis-search' ); ?></button>
-							
+
                                                         </div>
 							<div class="tts-card-body">
 								<h3 class="tts-card-title" data-wp-text="context.offer.title"></h3>
+								<div class="tts-card-countries" data-wp-bind--hidden="!state.hasCountries">
+									<template data-wp-each--country="context.offer.countries" data-wp-each-key="context.country.key">
+										<img class="tts-flag" alt="" loading="lazy" data-wp-bind--src="context.country.flag" data-wp-bind--alt="context.country.name" data-wp-bind--title="context.country.name">
+									</template>
+								</div>
+								<ul class="tts-card-dates" data-wp-bind--hidden="!state.hasDates">
+									<template data-wp-each--dt="context.offer.dates" data-wp-each-key="context.dt.key">
+										<li class="tts-date-item">
+											<span data-wp-text="context.dt.label"></span>
+											<span class="tts-date-star" hidden data-wp-bind--hidden="!context.dt.matched" aria-hidden="true">*</span>
+										</li>
+									</template>
+								</ul>
 								</div>
 						</article>
 					</template>
@@ -619,6 +662,8 @@ final class TripThis_Search {
 			)
 		);
 
+		$flag_key = apply_filters( 'tripthis_search_flag_meta_key', 'country_flag' );
+
 		$items = array();
 		if ( ! is_wp_error( $terms ) ) {
 			foreach ( $terms as $t ) {
@@ -628,6 +673,7 @@ final class TripThis_Search {
 					'tax'      => $t->taxonomy,
 					'taxLabel' => isset( $taxonomies[ $t->taxonomy ] ) ? $taxonomies[ $t->taxonomy ] : $t->taxonomy,
 					'name'     => $t->name,
+					'flag'     => $this->flag_src( get_term_meta( $t->term_id, $flag_key, true ) ),
 				);
 			}
 		}
@@ -721,8 +767,10 @@ final class TripThis_Search {
 		$date_keys  = $this->get_date_meta_keys();
 		$date_from  = $this->sanitize_date( isset( $_POST['date_from'] ) ? wp_unslash( $_POST['date_from'] ) : '' );
 		$date_to    = $this->sanitize_date( isset( $_POST['date_to'] ) ? wp_unslash( $_POST['date_to'] ) : '' );
+		$repeater   = $this->get_price_repeater( $type );
 
-		if ( $date_keys && ! empty( $date_keys['from'] ) && ! empty( $date_keys['to'] ) && ( $date_from || $date_to ) ) {
+		// Repeater types match dates in PHP (see below), not via meta_query.
+		if ( ! $repeater && $date_keys && ! empty( $date_keys['from'] ) && ! empty( $date_keys['to'] ) && ( $date_from || $date_to ) ) {
 			$strict = (bool) apply_filters( 'tripthis_search_strict_dates', false );
 
 			if ( $date_from && $date_to ) {
@@ -777,23 +825,221 @@ final class TripThis_Search {
 
 		$query = new WP_Query( $args );
 
-		$items = array();
+		$items     = array();
+		$price_key = apply_filters( 'tripthis_search_price_meta_key', 'price_-_starting_at' );
+		$total     = (int) $query->found_posts;
 		foreach ( $query->posts as $post_id ) {
-			$items[] = array(
-				'id'    => (int) $post_id,
+			$item = array(
+				'id'        => (int) $post_id,
 				// Decode entities: titles are rendered via textContent client-side.
-				'title' => html_entity_decode( get_the_title( $post_id ), ENT_QUOTES, 'UTF-8' ),
-				'url'   => get_permalink( $post_id ),
-				'image' => get_the_post_thumbnail_url( $post_id, 'medium_large' ) ?: '',
+				'title'     => html_entity_decode( get_the_title( $post_id ), ENT_QUOTES, 'UTF-8' ),
+				'url'       => get_permalink( $post_id ),
+				'image'     => get_the_post_thumbnail_url( $post_id, 'medium_large' ) ?: '',
+				'countries' => $this->get_post_countries( $post_id ),
+				'price'     => (string) get_post_meta( $post_id, $price_key, true ),
+				'dates'     => array(),
 			);
+
+			if ( $repeater ) {
+				$rows = $this->get_repeater_dates( $post_id, $repeater, $date_from, $date_to );
+
+				// Require at least one upcoming departure date.
+				if ( empty( $rows['list'] ) ) {
+					$total--;
+					continue;
+				}
+				// A date search keeps only posts with at least one matching row.
+				if ( ( $date_from || $date_to ) && ! $rows['matched'] ) {
+					$total--;
+					continue;
+				}
+				$item['dates'] = $rows['list'];
+			}
+
+			$items[] = $item;
 		}
 
 		wp_send_json_success(
 			array(
-				'total' => (int) $query->found_posts,
+				'total' => max( 0, $total ),
 				'items' => $items,
 			)
 		);
+	}
+
+	/**
+	 * Country terms of a post, each with a round-flag image resolved from the
+	 * `flag` term meta (an attachment ID or a direct URL). A post may belong
+	 * to several countries.
+	 *
+	 * @param int $post_id Post ID.
+	 * @return array List of { key, name, flag } rows.
+	 */
+	private function get_post_countries( $post_id ) {
+		$taxonomy = apply_filters( 'tripthis_search_country_taxonomy', 'country' );
+		$flag_key = apply_filters( 'tripthis_search_flag_meta_key', 'country_flag' );
+
+		$terms = get_the_terms( $post_id, $taxonomy );
+		if ( ! is_array( $terms ) ) {
+			return array();
+		}
+
+		$out = array();
+		foreach ( $terms as $t ) {
+			$out[] = array(
+				'key'  => $t->term_id,
+				'name' => $t->name,
+				'flag' => $this->flag_src( get_term_meta( $t->term_id, $flag_key, true ) ),
+			);
+		}
+
+		return $out;
+	}
+
+	/**
+	 * Turn the base64 `flag` term meta into an <img>-ready src. Accepts a full
+	 * data URI (used as-is) or bare base64 (mime sniffed from the decoded bytes).
+	 *
+	 * @param mixed $raw Term meta value.
+	 * @return string Data URI, or '' when unusable.
+	 */
+	private function flag_src( $raw ) {
+		$raw = is_string( $raw ) ? trim( $raw ) : '';
+		if ( '' === $raw ) {
+			return '';
+		}
+		if ( 0 === strpos( $raw, 'data:' ) ) {
+			return $raw;
+		}
+
+		$binary = base64_decode( $raw, true );
+		if ( false === $binary || '' === $binary ) {
+			return '';
+		}
+
+		$mime = 'image/png';
+		if ( 0 === strncmp( $binary, "\xFF\xD8", 2 ) ) {
+			$mime = 'image/jpeg';
+		} elseif ( 0 === strncmp( $binary, 'GIF8', 4 ) ) {
+			$mime = 'image/gif';
+		} elseif ( 0 === strncmp( $binary, 'RIFF', 4 ) && false !== strpos( substr( $binary, 0, 16 ), 'WEBP' ) ) {
+			$mime = 'image/webp';
+		} elseif ( false !== strpos( substr( $binary, 0, 256 ), '<svg' ) || 0 === strncmp( $binary, '<?xml', 5 ) ) {
+			$mime = 'image/svg+xml';
+		}
+
+		return 'data:' . $mime . ';base64,' . $raw;
+	}
+
+	/**
+	 * Read a post's price-repeater rows, sorted by start date ascending, and
+	 * flag those whose start date falls inside the requested search range.
+	 *
+	 * @param int    $post_id   Post ID.
+	 * @param array  $repeater  { field, start, end } config.
+	 * @param string $date_from Y-m-d or '' (search range start).
+	 * @param string $date_to   Y-m-d or '' (search range end).
+	 * @return array { list: [ { key, label, matched } ], matched: bool }
+	 */
+	private function get_repeater_dates( $post_id, $repeater, $date_from, $date_to ) {
+		// The repeater is stored as a serialized array of rows (keyed item-0,
+		// item-1, …), each holding the start/end subfields as UNIX timestamps.
+		$raw   = get_post_meta( $post_id, $repeater['field'], true );
+		$today = current_time( 'Y-m-d' );
+		$rows  = array();
+
+		if ( is_array( $raw ) ) {
+			foreach ( $raw as $row ) {
+				if ( ! is_array( $row ) || ! isset( $row[ $repeater['start'] ] ) ) {
+					continue;
+				}
+				$start = $this->normalize_date( $row[ $repeater['start'] ] );
+				if ( ! $start || $start < $today ) {
+					continue; // Skip departures in the past.
+				}
+				$rows[] = array(
+					'start' => $start,
+					'end'   => isset( $row[ $repeater['end'] ] ) ? $this->normalize_date( $row[ $repeater['end'] ] ) : '',
+				);
+			}
+		}
+
+		// Lowest start date first.
+		usort(
+			$rows,
+			static function ( $a, $b ) {
+				return strcmp( $a['start'], $b['start'] );
+			}
+		);
+
+		$has_search = ( $date_from || $date_to );
+		$any_match  = false;
+		$list       = array();
+
+		foreach ( $rows as $idx => $r ) {
+			$matched = false;
+			if ( $has_search ) {
+				$ok_from   = $date_from ? ( $r['start'] >= $date_from ) : true;
+				$ok_to     = $date_to ? ( $r['start'] <= $date_to ) : true;
+				$matched   = ( $ok_from && $ok_to );
+				$any_match = $any_match || $matched;
+			}
+
+			$label = $this->fmt_display( $r['start'] );
+			if ( $r['end'] ) {
+				$label .= ' – ' . $this->fmt_display( $r['end'] );
+			}
+
+			$list[] = array(
+				'key'     => $idx . '-' . $r['start'],
+				'label'   => $label,
+				'matched' => $matched,
+			);
+		}
+
+		return array(
+			'list'    => $list,
+			'matched' => $any_match,
+		);
+	}
+
+	/**
+	 * Normalise a stored date (Y-m-d, Ymd, or anything strtotime understands)
+	 * to Y-m-d, or '' when it can't be parsed.
+	 *
+	 * @param mixed $value Raw meta value.
+	 * @return string
+	 */
+	private function normalize_date( $value ) {
+		// UNIX timestamp (int, or a numeric string of 9+ digits — an 8-digit
+		// value is an Ymd date, not a timestamp).
+		if ( is_int( $value ) || ( is_string( $value ) && ctype_digit( $value ) && strlen( $value ) >= 9 ) ) {
+			return gmdate( 'Y-m-d', (int) $value );
+		}
+
+		$value = trim( (string) $value );
+		if ( '' === $value ) {
+			return '';
+		}
+		if ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $value ) ) {
+			return $value;
+		}
+		if ( preg_match( '/^(\d{4})(\d{2})(\d{2})$/', $value, $m ) ) {
+			return $m[1] . '-' . $m[2] . '-' . $m[3];
+		}
+		$ts = strtotime( $value );
+		return $ts ? gmdate( 'Y-m-d', $ts ) : '';
+	}
+
+	/**
+	 * Format a Y-m-d date as d.m.Y. (matches the JS date labels).
+	 *
+	 * @param string $ymd Y-m-d date.
+	 * @return string
+	 */
+	private function fmt_display( $ymd ) {
+		$p = explode( '-', $ymd );
+		return 3 === count( $p ) ? $p[2] . '.' . $p[1] . '.' . $p[0] . '.' : $ymd;
 	}
 
 	/**
