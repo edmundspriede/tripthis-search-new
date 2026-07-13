@@ -64,6 +64,7 @@ final class TripThis_Search {
 				'experience' => 'experience',
 				'packages'   => 'packages',
 				'latvija'    => 'offers',
+				'jaunumi'    => 'post',
 			)
 		);
 	}
@@ -82,27 +83,73 @@ final class TripThis_Search {
 	}
 
 	/**
-	 * Taxonomy used for the category pill selector on the "latvija" form.
+	 * Offer type => taxonomy used for its category pill selector.
+	 * Only types listed here render the category field.
 	 */
-	public function get_category_taxonomy() {
-		return apply_filters( 'tripthis_search_category_taxonomy', 'offer-category' );
+	public function get_category_taxonomies() {
+		return apply_filters(
+			'tripthis_search_category_taxonomies',
+			array(
+				'latvija' => 'offer-category',
+				'jaunumi' => 'category',
+			)
+		);
 	}
 
 	/**
-	 * All category terms, preformatted for the client-side pill dropdown.
-	 * No search here: the full list is small (6 terms for now).
+	 * The category taxonomy for one offer type, or '' if it has none.
+	 *
+	 * @param string $type Offer type key.
+	 * @return string Taxonomy slug.
 	 */
-	private function get_category_options() {
+	public function get_category_taxonomy( $type ) {
+		$map = $this->get_category_taxonomies();
+		return isset( $map[ $type ] ) ? $map[ $type ] : '';
+	}
+
+	/**
+	 * Offer type => array( taxonomy => term slug ) always applied to the query.
+	 * Used to scope "jaunumi" to the news category regardless of pill choices.
+	 */
+	public function get_base_terms() {
+		return apply_filters(
+			'tripthis_search_base_terms',
+			array(
+				'jaunumi' => array( 'category' => 'jaunumi' ),
+			)
+		);
+	}
+
+	/**
+	 * Category terms for one type's pill dropdown, preformatted for the client.
+	 * No search here: the lists are small. The type's base term (e.g. the
+	 * "jaunumi" category itself) is excluded so it isn't offered as a filter.
+	 *
+	 * @param string $type Offer type key.
+	 * @return array
+	 */
+	private function get_category_options( $type ) {
+		$taxonomy = $this->get_category_taxonomy( $type );
+		if ( ! $taxonomy ) {
+			return array();
+		}
+
 		$terms = get_terms(
 			array(
-				'taxonomy'   => $this->get_category_taxonomy(),
+				'taxonomy'   => $taxonomy,
 				'hide_empty' => false,
 			)
 		);
 
+		$base       = $this->get_base_terms();
+		$base_slug  = isset( $base[ $type ][ $taxonomy ] ) ? $base[ $type ][ $taxonomy ] : '';
+
 		$items = array();
 		if ( ! is_wp_error( $terms ) ) {
 			foreach ( $terms as $t ) {
+				if ( $base_slug && $t->slug === $base_slug ) {
+					continue; // The always-applied base category is not a pill.
+				}
 				$items[] = array(
 					'key'  => $t->taxonomy . '-' . $t->term_id,
 					'id'   => $t->term_id,
@@ -112,7 +159,13 @@ final class TripThis_Search {
 			}
 		}
 
-		return $items;
+		/**
+		 * Filter the category pill options for a type.
+		 *
+		 * @param array  $items Pill option rows.
+		 * @param string $type  Offer type key.
+		 */
+		return apply_filters( 'tripthis_search_category_options', $items, $type );
 	}
 
 	/**
@@ -231,7 +284,11 @@ final class TripThis_Search {
 					'packages'   => $this->form_defaults(),
 					'latvija'    => array_merge(
 						$this->form_defaults(),
-						array( 'cats' => $this->get_category_options() )
+						array( 'cats' => $this->get_category_options( 'latvija' ) )
+					),
+					'jaunumi'    => array_merge(
+						$this->form_defaults(),
+						array( 'cats' => $this->get_category_options( 'jaunumi' ) )
 					),
 				),
 				'i18n'       => array(
@@ -301,11 +358,19 @@ final class TripThis_Search {
 					data-wp-bind--aria-selected="state.isTabActive"
 					data-wp-on--click="actions.setTab"
 				><?php esc_html_e( 'LATVIJA', 'tripthis-search' ); ?></button>
+				<button
+					type="button" role="tab" class="tts-pill"
+					data-wp-context='{"tab":"jaunumi"}'
+					data-wp-class--is-active="state.isTabActive"
+					data-wp-bind--aria-selected="state.isTabActive"
+					data-wp-on--click="actions.setTab"
+				><?php esc_html_e( 'JAUNUMI', 'tripthis-search' ); ?></button>
 			</div>
 
 			<?php $this->render_form( 'experience', false ); ?>
 			<?php $this->render_form( 'packages', true ); ?>
 			<?php $this->render_form( 'latvija', false ); ?>
+			<?php $this->render_form( 'jaunumi', false ); ?>
 
 			<?php $this->render_results_popup(); ?>
 		</div>
@@ -320,8 +385,9 @@ final class TripThis_Search {
 	 * @param bool   $with_guests Whether to render the guests selector.
 	 */
 	private function render_form( $type, $with_guests ) {
-		$hidden    = 'experience' !== $type;
-		$with_cats = ( 'latvija' === $type );
+		$hidden     = 'experience' !== $type;
+		$with_cats  = ( '' !== $this->get_category_taxonomy( $type ) );
+		$with_dates = ( 'jaunumi' !== $type );
 		?>
 		<div
 			class="tts-form-wrap"
@@ -394,6 +460,7 @@ final class TripThis_Search {
 						</div>
 					<?php endif; ?>
 
+					<?php if ( $with_dates ) : ?>
 					<div class="tts-field tts-field-dates">
 						<div class="tts-field-body">
 							<label><span class="tts-field-icon tts-icon-calendar" aria-hidden="true"></span><?php esc_html_e( 'Datumi', 'tripthis-search' ); ?></label>
@@ -431,6 +498,8 @@ final class TripThis_Search {
 							</div>
 						</div>
 					</div>
+
+					<?php endif; ?>
 
 					<?php if ( $with_guests ) : ?>
 						<div class="tts-field tts-field-guests">
@@ -510,6 +579,12 @@ final class TripThis_Search {
 								</div>
 						</article>
 					</template>
+					<article class="tts-card tts-card-more" hidden data-wp-bind--hidden="!state.hasMore">
+						<button type="button" class="tts-more-btn" data-wp-on--click="actions.loadMore">
+							<span class="tts-more-circle"><i class="eicon-plus" aria-hidden="true"></i></span>
+							<span><?php esc_html_e( 'Rādīt vēl', 'tripthis-search' ); ?></span>
+						</button>
+					</article>
 				</div>
 				<button type="button" class="tts-scroll-btn tts-scroll-left" hidden data-wp-bind--hidden="!state.canScrollLeft" data-wp-on--click="actions.scrollResultsLeft" aria-label="<?php esc_attr_e( 'Ritināt pa kreisi', 'tripthis-search' ); ?>"><i class="eicon-chevron-left" aria-hidden="true"></i></button>
 				<button type="button" class="tts-scroll-btn tts-scroll-right" hidden data-wp-bind--hidden="!state.showRightChevron" data-wp-on--click="actions.scrollResultsRight" aria-label="<?php esc_attr_e( 'Ritināt pa labi', 'tripthis-search' ); ?>"><i class="eicon-chevron-right" aria-hidden="true"></i></button>
@@ -584,7 +659,7 @@ final class TripThis_Search {
 		// --- Taxonomy filter: destinations (country / city) are OR'd between
 		// groups; the category selection is AND'd against them.
 		$taxonomies   = $this->get_taxonomies();
-		$category_tax = $this->get_category_taxonomy();
+		$category_tax = $this->get_category_taxonomy( $type );
 		$terms_in     = isset( $_POST['terms'] ) && is_array( $_POST['terms'] ) ? wp_unslash( $_POST['terms'] ) : array();
 		$dest_query   = array();
 		$cat_clause   = null;
@@ -620,6 +695,18 @@ final class TripThis_Search {
 		}
 		if ( $cat_clause ) {
 			$tax_query[] = $cat_clause;
+		}
+
+		// Always-applied base terms (e.g. scope "jaunumi" to the news category).
+		$base_terms = $this->get_base_terms();
+		if ( isset( $base_terms[ $type ] ) && is_array( $base_terms[ $type ] ) ) {
+			foreach ( $base_terms[ $type ] as $base_tax => $base_slug ) {
+				$tax_query[] = array(
+					'taxonomy' => sanitize_key( $base_tax ),
+					'field'    => 'slug',
+					'terms'    => (array) $base_slug,
+				);
+			}
 		}
 
 		if ( $tax_query ) {

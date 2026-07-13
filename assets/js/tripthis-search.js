@@ -102,7 +102,7 @@ const { state } = store( 'tripthis/search', {
 			return ! state.loading && state.results.length > state.visible;
 		},
 		get showRightChevron() {
-			return state.canScrollRight || state.hasMore;
+			return state.canScrollRight;
 		},
 		get showEmpty() {
 			return state.searched && ! state.loading && state.results.length === 0;
@@ -335,7 +335,7 @@ const { state } = store( 'tripthis/search', {
 			state.canScrollLeft = false;
 			state.canScrollRight = false;
 			setTimeout( () => {
-				const el = document.querySelector( '.tts-results-scroll' );
+				const el = trackEl();
 				if ( el ) {
 					el.scrollLeft = 0;
 					updateScrollFlags( el );
@@ -354,24 +354,27 @@ const { state } = store( 'tripthis/search', {
 		},
 
 		scrollResultsLeft() {
-			const el = document.querySelector( '.tts-results-scroll' );
+			const el = trackEl();
 			if ( el ) {
-				animateScroll( el, -Math.round( el.clientWidth * 0.9 ) );
+				animateScroll( el, -2 * cardStride( el ) );
 			}
 		},
 
 		scrollResultsRight() {
-			const el = document.querySelector( '.tts-results-scroll' );
-			if ( ! el ) {
-				return;
+			const el = trackEl();
+			if ( el ) {
+				animateScroll( el, 2 * cardStride( el ) );
 			}
-			if ( state.hasMore ) {
-				state.visible += 5;
+		},
+
+		/** "Rādīt vēl" card: reveal the next batch of already-fetched results. */
+		loadMore() {
+			state.visible += 5;
+			const el = trackEl();
+			if ( el ) {
+				// Recompute chevron flags once the new cards have rendered.
+				setTimeout( () => updateScrollFlags( el ), 80 );
 			}
-			// Let the newly revealed cards render before scrolling.
-			setTimeout( () => {
-				animateScroll( el, Math.round( el.clientWidth * 0.9 ) );
-			}, 80 );
 		},
 
 		openOffer() {
@@ -414,6 +417,11 @@ const { state } = store( 'tripthis/search', {
 				updateDateLabel( form );
 				rebuildCalendar( form );
 			} );
+
+			const track = trackEl();
+			if ( track ) {
+				setupDragScroll( track );
+			}
 		},
 	},
 } );
@@ -444,6 +452,84 @@ function updateDateLabel( form ) {
 function updateScrollFlags( el ) {
 	state.canScrollLeft = el.scrollLeft > 2;
 	state.canScrollRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+}
+
+/**
+ * The real results track — distinct from the skeleton row, which shares the
+ * .tts-results-scroll class and precedes it in the DOM.
+ */
+function trackEl() {
+	return document.querySelector( '.tts-results-scroll:not(.tts-skel-row)' );
+}
+
+/** Horizontal distance from one card to the next (card width + gap). */
+function cardStride( el ) {
+	const cards = el.querySelectorAll( '.tts-card' );
+	if ( cards.length >= 2 ) {
+		const stride = cards[ 1 ].offsetLeft - cards[ 0 ].offsetLeft;
+		if ( stride > 0 ) {
+			return stride;
+		}
+	}
+	if ( cards.length >= 1 ) {
+		return cards[ 0 ].offsetWidth + 16; // Fallback: width + flex gap.
+	}
+	return Math.round( el.clientWidth * 0.9 );
+}
+
+/**
+ * Pointer drag-to-scroll ("swiper") for mouse users; touch/pen keep native
+ * momentum scrolling. A drag past a small threshold swallows the trailing
+ * click so cards don't open when you finish a swipe.
+ */
+function setupDragScroll( el ) {
+	let down = false;
+	let startX = 0;
+	let startLeft = 0;
+	let moved = false;
+
+	el.addEventListener( 'pointerdown', ( e ) => {
+		if ( e.pointerType !== 'mouse' ) {
+			return;
+		}
+		down = true;
+		moved = false;
+		startX = e.clientX;
+		startLeft = el.scrollLeft;
+		el.setPointerCapture( e.pointerId );
+		el.classList.add( 'is-dragging' );
+	} );
+
+	el.addEventListener( 'pointermove', ( e ) => {
+		if ( ! down ) {
+			return;
+		}
+		const dx = e.clientX - startX;
+		if ( Math.abs( dx ) > 3 ) {
+			moved = true;
+		}
+		el.scrollLeft = startLeft - dx;
+		updateScrollFlags( el );
+	} );
+
+	const end = () => {
+		down = false;
+		el.classList.remove( 'is-dragging' );
+	};
+	el.addEventListener( 'pointerup', end );
+	el.addEventListener( 'pointercancel', end );
+
+	el.addEventListener(
+		'click',
+		( e ) => {
+			if ( moved ) {
+				e.preventDefault();
+				e.stopPropagation();
+				moved = false;
+			}
+		},
+		true
+	);
 }
 
 /**
