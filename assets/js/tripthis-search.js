@@ -74,11 +74,26 @@ const { state } = store( 'tripthis/search', {
 		get form() {
 			return state.forms[ getContext().type ];
 		},
-		get isExperience() {
-			return state.activeTab === 'experience';
+		/** True when the surrounding data-wp-context tab is the active one. */
+		get isTabActive() {
+			return state.activeTab === getContext().tab;
 		},
-		get isPackages() {
-			return state.activeTab === 'packages';
+		/** True when the surrounding data-wp-context type matches the active tab. */
+		get isFormActive() {
+			return state.activeTab === getContext().type;
+		},
+		/** True when the data-wp-each cat option is currently selected. */
+		get isCatSelected() {
+			const { cat } = getContext();
+			return state.form.catSelected.some( ( c ) => c.key === cat.key );
+		},
+		get hasCatSelection() {
+			return state.form.catSelected.length > 0;
+		},
+		/** background-image value for the data-wp-each offer card. */
+		get cardImage() {
+			const { offer } = getContext();
+			return offer.image ? 'url("' + offer.image + '")' : 'none';
 		},
 		get visibleResults() {
 			return state.results.slice( 0, state.visible );
@@ -155,6 +170,7 @@ const { state } = store( 'tripthis/search', {
 				form.showSug = true;
 			}
 			form.calOpen = false;
+			form.catOpen = false;
 		},
 
 		pickSug() {
@@ -175,12 +191,40 @@ const { state } = store( 'tripthis/search', {
 			form.selected = form.selected.filter( ( c ) => c.key !== chip.key );
 		},
 
+		/* ------------------------------------------------------ categories */
+
+		toggleCats() {
+			const form = state.forms[ getContext().type ];
+			form.catOpen = ! form.catOpen;
+			form.showSug = false;
+			form.calOpen = false;
+		},
+
+		toggleCat() {
+			const { type, cat } = getContext();
+			const form = state.forms[ type ];
+			if ( form.catSelected.some( ( c ) => c.key === cat.key ) ) {
+				form.catSelected = form.catSelected.filter( ( c ) => c.key !== cat.key );
+			} else {
+				form.catSelected.push( { key: cat.key, id: cat.id, tax: cat.tax, name: cat.name } );
+			}
+		},
+
+		removeCat( event ) {
+			// The chip lives inside the dropdown trigger — don't toggle it.
+			event.stopPropagation();
+			const { type, chip } = getContext();
+			const form = state.forms[ type ];
+			form.catSelected = form.catSelected.filter( ( c ) => c.key !== chip.key );
+		},
+
 		/* -------------------------------------------------------- calendar */
 
 		toggleCal() {
 			const form = state.forms[ getContext().type ];
 			form.calOpen = ! form.calOpen;
 			form.showSug = false;
+			form.catOpen = false;
 		},
 
 		prevMonth() {
@@ -244,6 +288,7 @@ const { state } = store( 'tripthis/search', {
 
 			form.showSug = false;
 			form.calOpen = false;
+			form.catOpen = false;
 
 			state.loading = true;
 			state.searched = false;
@@ -257,7 +302,7 @@ const { state } = store( 'tripthis/search', {
 				body.append( 'action', 'tripthis_search' );
 				body.append( 'nonce', state.nonce );
 				body.append( 'type', type );
-				form.selected.forEach( ( chip ) => {
+				form.selected.concat( form.catSelected ).forEach( ( chip ) => {
 					body.append( 'terms[' + chip.tax + '][]', chip.id );
 				} );
 				body.append( 'date_from', form.dateFrom );
@@ -345,12 +390,16 @@ const { state } = store( 'tripthis/search', {
 			if ( event.target.closest( '.tts-field-dates' ) === null ) {
 				closeAll( 'calOpen' );
 			}
+			if ( event.target.closest( '.tts-field-cats' ) === null ) {
+				closeAll( 'catOpen' );
+			}
 		},
 
 		onKeydown( event ) {
 			if ( event.key === 'Escape' ) {
 				closeAll( 'showSug' );
 				closeAll( 'calOpen' );
+				closeAll( 'catOpen' );
 				state.resultsOpen = false;
 			}
 		},

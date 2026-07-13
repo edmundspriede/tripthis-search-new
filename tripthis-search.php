@@ -63,6 +63,7 @@ final class TripThis_Search {
 			array(
 				'experience' => 'experience',
 				'packages'   => 'packages',
+				'latvija'    => 'offers',
 			)
 		);
 	}
@@ -78,6 +79,40 @@ final class TripThis_Search {
 				'city'    => __( 'Pilsēta', 'tripthis-search' ),
 			)
 		);
+	}
+
+	/**
+	 * Taxonomy used for the category pill selector on the "latvija" form.
+	 */
+	public function get_category_taxonomy() {
+		return apply_filters( 'tripthis_search_category_taxonomy', 'offer-category' );
+	}
+
+	/**
+	 * All category terms, preformatted for the client-side pill dropdown.
+	 * No search here: the full list is small (6 terms for now).
+	 */
+	private function get_category_options() {
+		$terms = get_terms(
+			array(
+				'taxonomy'   => $this->get_category_taxonomy(),
+				'hide_empty' => false,
+			)
+		);
+
+		$items = array();
+		if ( ! is_wp_error( $terms ) ) {
+			foreach ( $terms as $t ) {
+				$items[] = array(
+					'key'  => $t->taxonomy . '-' . $t->term_id,
+					'id'   => $t->term_id,
+					'tax'  => $t->taxonomy,
+					'name' => $t->name,
+				);
+			}
+		}
+
+		return $items;
 	}
 
 	/**
@@ -194,6 +229,10 @@ final class TripThis_Search {
 				'forms'      => array(
 					'experience' => $this->form_defaults(),
 					'packages'   => $this->form_defaults(),
+					'latvija'    => array_merge(
+						$this->form_defaults(),
+						array( 'cats' => $this->get_category_options() )
+					),
 				),
 				'i18n'       => array(
 					'datesPlaceholder' => __( 'Izvēlieties datumus', 'tripthis-search' ),
@@ -214,6 +253,9 @@ final class TripThis_Search {
 			'dateTo'       => '',
 			'dateLabel'    => __( 'Izvēlieties datumus', 'tripthis-search' ),
 			'calOpen'      => false,
+			'cats'         => array(),
+			'catSelected'  => array(),
+			'catOpen'      => false,
 			'months'       => array(),
 			'prevDisabled' => true,
 			'adults'       => 2,
@@ -241,21 +283,29 @@ final class TripThis_Search {
 				<button
 					type="button" role="tab" class="tts-pill is-active"
 					data-wp-context='{"tab":"experience"}'
-					data-wp-class--is-active="state.isExperience"
-					data-wp-bind--aria-selected="state.isExperience"
+					data-wp-class--is-active="state.isTabActive"
+					data-wp-bind--aria-selected="state.isTabActive"
 					data-wp-on--click="actions.setTab"
 				><?php esc_html_e( 'AKTĪVIE CEĻOJUMI', 'tripthis-search' ); ?></button>
 				<button
 					type="button" role="tab" class="tts-pill"
 					data-wp-context='{"tab":"packages"}'
-					data-wp-class--is-active="state.isPackages"
-					data-wp-bind--aria-selected="state.isPackages"
+					data-wp-class--is-active="state.isTabActive"
+					data-wp-bind--aria-selected="state.isTabActive"
 					data-wp-on--click="actions.setTab"
 				><?php esc_html_e( 'ATPŪTAS CEĻOJUMI', 'tripthis-search' ); ?></button>
+				<button
+					type="button" role="tab" class="tts-pill"
+					data-wp-context='{"tab":"latvija"}'
+					data-wp-class--is-active="state.isTabActive"
+					data-wp-bind--aria-selected="state.isTabActive"
+					data-wp-on--click="actions.setTab"
+				><?php esc_html_e( 'LATVIJA', 'tripthis-search' ); ?></button>
 			</div>
 
 			<?php $this->render_form( 'experience', false ); ?>
 			<?php $this->render_form( 'packages', true ); ?>
+			<?php $this->render_form( 'latvija', false ); ?>
 
 			<?php $this->render_results_popup(); ?>
 		</div>
@@ -270,12 +320,13 @@ final class TripThis_Search {
 	 * @param bool   $with_guests Whether to render the guests selector.
 	 */
 	private function render_form( $type, $with_guests ) {
-		$hidden = 'experience' !== $type;
+		$hidden    = 'experience' !== $type;
+		$with_cats = ( 'latvija' === $type );
 		?>
 		<div
 			class="tts-form-wrap"
 			data-wp-context='{"type":"<?php echo esc_attr( $type ); ?>"}'
-			data-wp-bind--hidden="<?php echo 'experience' === $type ? '!state.isExperience' : '!state.isPackages'; ?>"
+			data-wp-bind--hidden="!state.isFormActive"
 			<?php echo $hidden ? 'hidden' : ''; ?>
 		>
 			<div class="search-form st-border-radius tts-bar">
@@ -314,6 +365,34 @@ final class TripThis_Search {
 							<p class="tts-suggest-empty" hidden data-wp-bind--hidden="!state.form.noSug"><?php esc_html_e( 'Nekas netika atrasts', 'tripthis-search' ); ?></p>
 						</div>
 					</div>
+
+					<?php if ( $with_cats ) : ?>
+						<div class="tts-field tts-field-cats">
+							<div class="tts-field-body">
+								<label><span class="tts-field-icon tts-icon-tag" aria-hidden="true"></span><?php esc_html_e( 'Kategorija', 'tripthis-search' ); ?></label>
+								<div class="tts-chips tts-cat-trigger" data-wp-on--click="actions.toggleCats">
+									<template data-wp-each--chip="state.form.catSelected" data-wp-each-key="context.chip.key">
+										<span class="tts-chip">
+											<span data-wp-text="context.chip.name"></span>
+											<button type="button" class="tts-chip-x" data-wp-on--click="actions.removeCat" aria-label="<?php esc_attr_e( 'Noņemt', 'tripthis-search' ); ?>"><i class="eicon-close" aria-hidden="true"></i></button>
+										</span>
+									</template>
+									<span class="tts-cat-placeholder" data-wp-bind--hidden="state.hasCatSelection"><?php esc_html_e( 'Visas kategorijas', 'tripthis-search' ); ?></span>
+								</div>
+							</div>
+							<div class="tts-cat-menu" hidden data-wp-bind--hidden="!state.form.catOpen">
+								<template data-wp-each--cat="state.form.cats" data-wp-each-key="context.cat.key">
+									<button
+										type="button" class="tts-cat-option"
+										data-wp-class--is-selected="state.isCatSelected"
+										data-wp-bind--aria-pressed="state.isCatSelected"
+										data-wp-on--click="actions.toggleCat"
+										data-wp-text="context.cat.name"
+									></button>
+								</template>
+							</div>
+						</div>
+					<?php endif; ?>
 
 					<div class="tts-field tts-field-dates">
 						<div class="tts-field-body">
@@ -397,21 +476,38 @@ final class TripThis_Search {
 					<?php esc_html_e( 'Rezultāti', 'tripthis-search' ); ?>
 					<span class="tts-count" data-wp-text="state.total">0</span>
 				</h2>
-				<button type="button" class="tts-close" data-wp-on--click="actions.closeResults" aria-label="<?php esc_attr_e( 'Aizvērt', 'tripthis-search' ); ?>">&times;</button>
+				<button type="button" class="tts-close" data-wp-on--click="actions.closeResults" aria-label="<?php esc_attr_e( 'Aizvērt', 'tripthis-search' ); ?>"><i class="eicon-close" aria-hidden="true"></i></button>
 			</div>
-			<div class="tts-results-body">
-				<p class="tts-loading" hidden data-wp-bind--hidden="!state.loading"><?php esc_html_e( 'Meklējam…', 'tripthis-search' ); ?></p>
+			<div class="tts-results-body" data-wp-bind--aria-busy="state.loading">
 				<p class="tts-empty" hidden data-wp-bind--hidden="!state.showEmpty"><?php esc_html_e( 'Nekas netika atrasts. Mēģiniet mainīt meklēšanas kritērijus.', 'tripthis-search' ); ?></p>
-				<div class="tts-results-scroll" data-wp-on--scroll="actions.onResultsScroll">
+				<div class="tts-results-scroll tts-skel-row" hidden data-wp-bind--hidden="!state.loading" aria-hidden="true">
+					<?php for ( $i = 0; $i < 4; $i++ ) : ?>
+						<article class="tts-card tts-skel">
+							<div class="tts-card-img tts-shimmer"></div>
+							<div class="tts-card-body">
+								<div class="tts-skel-lines">
+									<span class="tts-skel-line tts-shimmer"></span>
+									<span class="tts-skel-line tts-shimmer"></span>
+								</div>
+								<span class="tts-skel-btn tts-shimmer"></span>
+							</div>
+						</article>
+					<?php endfor; ?>
+				</div>
+				<div class="tts-results-scroll" data-wp-bind--hidden="state.loading" data-wp-on--scroll="actions.onResultsScroll">
 					<template data-wp-each--offer="state.visibleResults" data-wp-each-key="context.offer.id">
 						<article class="tts-card">
-							<div class="tts-card-img">
-								<img loading="lazy" data-wp-bind--src="context.offer.image" data-wp-bind--alt="context.offer.title" data-wp-bind--hidden="!context.offer.image">
-							</div>
+							<div
+								class="tts-card-img" role="img"
+								data-wp-style--background-image="state.cardImage"
+								data-wp-bind--aria-label="context.offer.title"
+                                                                >
+                                                            <button type="button" class="tts-details" data-wp-on--click="actions.openOffer"><?php esc_html_e( 'Atvērt...', 'tripthis-search' ); ?></button>
+							
+                                                        </div>
 							<div class="tts-card-body">
 								<h3 class="tts-card-title" data-wp-text="context.offer.title"></h3>
-								<button type="button" class="tts-details" data-wp-on--click="actions.openOffer"><?php esc_html_e( 'Show details', 'tripthis-search' ); ?></button>
-							</div>
+								</div>
 						</article>
 					</template>
 				</div>
@@ -485,29 +581,50 @@ final class TripThis_Search {
 			'fields'         => 'ids',
 		);
 
-		// --- Taxonomy filter (country / city, multiple terms, OR between groups).
-		$taxonomies = $this->get_taxonomies();
-		$terms_in   = isset( $_POST['terms'] ) && is_array( $_POST['terms'] ) ? wp_unslash( $_POST['terms'] ) : array();
-		$tax_query  = array();
+		// --- Taxonomy filter: destinations (country / city) are OR'd between
+		// groups; the category selection is AND'd against them.
+		$taxonomies   = $this->get_taxonomies();
+		$category_tax = $this->get_category_taxonomy();
+		$terms_in     = isset( $_POST['terms'] ) && is_array( $_POST['terms'] ) ? wp_unslash( $_POST['terms'] ) : array();
+		$dest_query   = array();
+		$cat_clause   = null;
 
 		foreach ( $terms_in as $tax => $ids ) {
-			$tax = sanitize_key( $tax );
-			if ( ! isset( $taxonomies[ $tax ] ) || ! is_array( $ids ) ) {
+			$tax    = sanitize_key( $tax );
+			$is_cat = ( $tax === $category_tax );
+			if ( ( ! $is_cat && ! isset( $taxonomies[ $tax ] ) ) || ! is_array( $ids ) ) {
 				continue;
 			}
 			$ids = array_filter( array_map( 'absint', $ids ) );
-			if ( $ids ) {
-				$tax_query[] = array(
-					'taxonomy' => $tax,
-					'field'    => 'term_id',
-					'terms'    => $ids,
-				);
+			if ( ! $ids ) {
+				continue;
 			}
+			$clause = array(
+				'taxonomy' => $tax,
+				'field'    => 'term_id',
+				'terms'    => $ids,
+			);
+			if ( $is_cat ) {
+				$cat_clause = $clause;
+			} else {
+				$dest_query[] = $clause;
+			}
+		}
+
+		$tax_query = array();
+		if ( count( $dest_query ) > 1 ) {
+			$dest_query['relation'] = 'OR';
+			$tax_query[]            = $dest_query;
+		} elseif ( $dest_query ) {
+			$tax_query[] = $dest_query[0];
+		}
+		if ( $cat_clause ) {
+			$tax_query[] = $cat_clause;
 		}
 
 		if ( $tax_query ) {
 			if ( count( $tax_query ) > 1 ) {
-				$tax_query['relation'] = 'OR';
+				$tax_query['relation'] = 'AND';
 			}
 			$args['tax_query'] = $tax_query;
 		}
