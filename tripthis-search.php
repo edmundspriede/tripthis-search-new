@@ -1,0 +1,642 @@
+<?php
+/**
+ * Plugin Name:       TripThis Search
+ * Description:       AJAX search for TripThis travel offers (experiences & packages) built on admin-ajax nopriv endpoints and the WordPress Interactivity API. Use the [tripthis_search] shortcode.
+ * Version:           1.0.0
+ * Requires at least: 6.5
+ * Requires PHP:      7.4
+ * Author:            TripThis
+ * License:           GPL-2.0-or-later
+ * Text Domain:       tripthis-search
+ */
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+final class TripThis_Search {
+
+	const VERSION   = '1.0.0';
+	const NS        = 'tripthis/search';
+	const NONCE_KEY = 'tripthis-search';
+
+	/**
+	 * @var TripThis_Search|null
+	 */
+	private static $instance = null;
+
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	private function __construct() {
+		add_action( 'init', array( $this, 'register_assets' ) );
+		add_shortcode( 'tripthis_search', array( $this, 'render_shortcode' ) );
+
+		add_action( 'wp_ajax_tripthis_suggest', array( $this, 'ajax_suggest' ) );
+		add_action( 'wp_ajax_nopriv_tripthis_suggest', array( $this, 'ajax_suggest' ) );
+		add_action( 'wp_ajax_tripthis_search', array( $this, 'ajax_search' ) );
+		add_action( 'wp_ajax_nopriv_tripthis_search', array( $this, 'ajax_search' ) );
+
+		/*
+		 * Enqueue before wp_head when the page will render the shortcode.
+		 * When wp_is_block_theme() is true the import map is printed in
+		 * wp_head, so enqueueing from the shortcode (mid-content) is too late
+		 * for the browser to resolve `@wordpress/interactivity`.
+		 */
+		add_action( 'wp_enqueue_scripts', array( $this, 'maybe_enqueue_assets' ) );
+	}
+
+	/* -------------------------------------------------------------------------
+	 * Config (all filterable so slugs/meta keys can be adapted without edits)
+	 * ---------------------------------------------------------------------- */
+
+	/**
+	 * Offer type => post type slug map.
+	 */
+	public function get_post_types() {
+		return apply_filters(
+			'tripthis_search_post_types',
+			array(
+				'experience' => 'experience',
+				'packages'   => 'packages',
+			)
+		);
+	}
+
+	/**
+	 * Taxonomy slug => human label map used for destination suggestions.
+	 */
+	public function get_taxonomies() {
+		return apply_filters(
+			'tripthis_search_taxonomies',
+			array(
+				'country' => __( 'Valsts', 'tripthis-search' ),
+				'city'    => __( 'Pilsēta', 'tripthis-search' ),
+			)
+		);
+	}
+
+	/**
+	 * Meta keys holding the offer availability dates (Y-m-d).
+	 * Return an empty array from the filter to disable date filtering.
+	 *
+	 * By default offers with missing/empty date meta still match (the data
+	 * is sparsely populated); return true from `tripthis_search_strict_dates`
+	 * to require populated dates.
+	 */
+	public function get_date_meta_keys() {
+		return apply_filters(
+			'tripthis_search_date_meta_keys',
+			array(
+				'from' => 'start_date',
+				'to'   => 'finish_date',
+			)
+		);
+	}
+
+	/**
+	 * Meta keys holding guest capacity for packages.
+	 * Disabled by default (no capacity meta exists on packages yet) —
+	 * return e.g. array( 'adults' => 'max_adults', 'children' => 'max_children' )
+	 * from the filter to enable guest filtering.
+	 */
+	public function get_guest_meta_keys() {
+		return apply_filters( 'tripthis_search_guest_meta_keys', array() );
+	}
+
+	/* -------------------------------------------------------------------------
+	 * Assets
+	 * ---------------------------------------------------------------------- */
+
+	public function register_assets() {
+		wp_register_style(
+			'tripthis-search',
+			plugins_url( 'assets/css/tripthis-search.css', __FILE__ ),
+			array(),
+			self::VERSION
+		);
+
+		wp_register_script_module(
+			'tripthis-search-view',
+			plugins_url( 'assets/js/tripthis-search.js', __FILE__ ),
+			array( '@wordpress/interactivity' ),
+			self::VERSION
+		);
+	}
+
+	/**
+	 * Early (pre-wp_head) enqueue when the current request will render the
+	 * shortcode — in post content or inside Elementor widget data.
+	 */
+	public function maybe_enqueue_assets() {
+		$enqueue = false;
+
+		if ( is_singular() ) {
+			$post = get_post();
+			if ( $post && has_shortcode( (string) $post->post_content, 'tripthis_search' ) ) {
+				$enqueue = true;
+			} elseif ( $post ) {
+				$elementor_data = get_post_meta( $post->ID, '_elementor_data', true );
+				if ( is_string( $elementor_data ) && false !== strpos( $elementor_data, 'tripthis_search' ) ) {
+					$enqueue = true;
+				}
+			}
+		}
+
+		/**
+		 * Force-enqueue on pages where the shortcode can't be detected
+		 * (e.g. theme-builder templates rendering it outside post content).
+		 *
+		 * @param bool $enqueue Whether the search assets will be enqueued.
+		 */
+		if ( apply_filters( 'tripthis_search_should_enqueue', $enqueue ) ) {
+			$this->enqueue_assets();
+		}
+	}
+
+	private function enqueue_assets() {
+		wp_enqueue_style( 'tripthis-search' );
+		wp_enqueue_script_module( 'tripthis-search-view' );
+
+		$months = array(
+			__( 'Janvāris', 'tripthis-search' ),
+			__( 'Februāris', 'tripthis-search' ),
+			__( 'Marts', 'tripthis-search' ),
+			__( 'Aprīlis', 'tripthis-search' ),
+			__( 'Maijs', 'tripthis-search' ),
+			__( 'Jūnijs', 'tripthis-search' ),
+			__( 'Jūlijs', 'tripthis-search' ),
+			__( 'Augusts', 'tripthis-search' ),
+			__( 'Septembris', 'tripthis-search' ),
+			__( 'Oktobris', 'tripthis-search' ),
+			__( 'Novembris', 'tripthis-search' ),
+			__( 'Decembris', 'tripthis-search' ),
+		);
+
+		wp_interactivity_state(
+			self::NS,
+			array(
+				'ajaxUrl'    => admin_url( 'admin-ajax.php' ),
+				'nonce'      => wp_create_nonce( self::NONCE_KEY ),
+				'activeTab'  => 'experience',
+				'results'    => array(),
+				'total'      => 0,
+				'visible'    => 5,
+				'loading'    => false,
+				'searched'   => false,
+				'resultsOpen' => false,
+				'canScrollLeft'  => false,
+				'canScrollRight' => false,
+				'forms'      => array(
+					'experience' => $this->form_defaults(),
+					'packages'   => $this->form_defaults(),
+				),
+				'i18n'       => array(
+					'datesPlaceholder' => __( 'Izvēlieties datumus', 'tripthis-search' ),
+					'months'           => $months,
+				),
+			)
+		);
+	}
+
+	private function form_defaults() {
+		return array(
+			'query'        => '',
+			'suggestions'  => array(),
+			'showSug'      => false,
+			'noSug'        => false,
+			'selected'     => array(),
+			'dateFrom'     => '',
+			'dateTo'       => '',
+			'dateLabel'    => __( 'Izvēlieties datumus', 'tripthis-search' ),
+			'calOpen'      => false,
+			'months'       => array(),
+			'prevDisabled' => true,
+			'adults'       => 2,
+			'children'     => 0,
+		);
+	}
+
+	/* -------------------------------------------------------------------------
+	 * Markup
+	 * ---------------------------------------------------------------------- */
+
+	public function render_shortcode() {
+		$this->enqueue_assets();
+
+		ob_start();
+		?>
+		<div
+			class="tts-search"
+			data-wp-interactive="<?php echo esc_attr( self::NS ); ?>"
+			data-wp-init="callbacks.init"
+			data-wp-on-document--click="actions.onDocClick"
+			data-wp-on-document--keydown="actions.onKeydown"
+		>
+			<div class="tts-pills" role="tablist" aria-label="<?php esc_attr_e( 'Piedāvājuma veids', 'tripthis-search' ); ?>">
+				<button
+					type="button" role="tab" class="tts-pill is-active"
+					data-wp-context='{"tab":"experience"}'
+					data-wp-class--is-active="state.isExperience"
+					data-wp-bind--aria-selected="state.isExperience"
+					data-wp-on--click="actions.setTab"
+				><?php esc_html_e( 'AKTĪVIE CEĻOJUMI', 'tripthis-search' ); ?></button>
+				<button
+					type="button" role="tab" class="tts-pill"
+					data-wp-context='{"tab":"packages"}'
+					data-wp-class--is-active="state.isPackages"
+					data-wp-bind--aria-selected="state.isPackages"
+					data-wp-on--click="actions.setTab"
+				><?php esc_html_e( 'ATPŪTAS CEĻOJUMI', 'tripthis-search' ); ?></button>
+			</div>
+
+			<?php $this->render_form( 'experience', false ); ?>
+			<?php $this->render_form( 'packages', true ); ?>
+
+			<?php $this->render_results_popup(); ?>
+		</div>
+		<?php
+		return ob_get_clean();
+	}
+
+	/**
+	 * One search form (experience or packages).
+	 *
+	 * @param string $type        Offer type key.
+	 * @param bool   $with_guests Whether to render the guests selector.
+	 */
+	private function render_form( $type, $with_guests ) {
+		$hidden = 'experience' !== $type;
+		?>
+		<div
+			class="tts-form-wrap"
+			data-wp-context='{"type":"<?php echo esc_attr( $type ); ?>"}'
+			data-wp-bind--hidden="<?php echo 'experience' === $type ? '!state.isExperience' : '!state.isPackages'; ?>"
+			<?php echo $hidden ? 'hidden' : ''; ?>
+		>
+			<div class="search-form st-border-radius tts-bar">
+				<div class="tts-bar-inner">
+
+					<div class="tts-field tts-field-dest">
+						<div class="tts-field-body">
+							<label><span class="tts-field-icon tts-icon-location" aria-hidden="true"></span><?php esc_html_e( 'Galamērķis', 'tripthis-search' ); ?></label>
+							<div class="tts-chips">
+								<template data-wp-each--chip="state.form.selected" data-wp-each-key="context.chip.key">
+									<span class="tts-chip">
+										<span data-wp-text="context.chip.name"></span>
+										<button type="button" class="tts-chip-x" data-wp-on--click="actions.removeChip" aria-label="<?php esc_attr_e( 'Noņemt', 'tripthis-search' ); ?>"><i class="eicon-close" aria-hidden="true"></i></button>
+									</span>
+								</template>
+								<input
+									type="text" autocomplete="off"
+									placeholder="<?php esc_attr_e( 'Kur jūs dodaties?', 'tripthis-search' ); ?>"
+									data-wp-bind--value="state.form.query"
+									data-wp-on--input="actions.onQuery"
+									data-wp-on--focus="actions.onQueryFocus"
+								>
+							</div>
+						</div>
+						<div class="tts-suggest" hidden data-wp-bind--hidden="!state.form.showSug">
+							<ul>
+								<template data-wp-each--sug="state.form.suggestions" data-wp-each-key="context.sug.key">
+									<li>
+										<button type="button" data-wp-on--click="actions.pickSug">
+											<span class="tts-sug-name" data-wp-text="context.sug.name"></span>
+											<em class="tts-sug-tax" data-wp-text="context.sug.taxLabel"></em>
+										</button>
+									</li>
+								</template>
+							</ul>
+							<p class="tts-suggest-empty" hidden data-wp-bind--hidden="!state.form.noSug"><?php esc_html_e( 'Nekas netika atrasts', 'tripthis-search' ); ?></p>
+						</div>
+					</div>
+
+					<div class="tts-field tts-field-dates">
+						<div class="tts-field-body">
+							<label><span class="tts-field-icon tts-icon-calendar" aria-hidden="true"></span><?php esc_html_e( 'Datumi', 'tripthis-search' ); ?></label>
+							<button type="button" class="tts-date-display" data-wp-on--click="actions.toggleCal">
+								<span data-wp-text="state.form.dateLabel"><?php esc_html_e( 'Izvēlies datumus', 'tripthis-search' ); ?></span>
+							</button>
+						</div>
+						<div class="tts-cal" hidden data-wp-bind--hidden="!state.form.calOpen">
+							<div class="tts-cal-nav">
+								<button type="button" class="tts-cal-prev" data-wp-on--click="actions.prevMonth" data-wp-bind--disabled="state.form.prevDisabled" aria-label="<?php esc_attr_e( 'Iepriekšējais mēnesis', 'tripthis-search' ); ?>"><i class="eicon-angle-left" aria-hidden="true"></i></button>
+								<button type="button" class="tts-cal-next" data-wp-on--click="actions.nextMonth" aria-label="<?php esc_attr_e( 'Nākamais mēnesis', 'tripthis-search' ); ?>"><i class="eicon-angle-right" aria-hidden="true"></i></button>
+							</div>
+							<div class="tts-cal-months">
+								<template data-wp-each--month="state.form.months" data-wp-each-key="context.month.key">
+									<div class="tts-cal-month">
+										<div class="tts-cal-title" data-wp-text="context.month.label"></div>
+										<div class="tts-cal-week">
+											<span>P</span><span>O</span><span>T</span><span>C</span><span>P</span><span>S</span><span>Sv</span>
+										</div>
+										<div class="tts-cal-grid">
+											<template data-wp-each--cell="context.month.cells" data-wp-each-key="context.cell.key">
+												<button
+													type="button" class="tts-cal-day"
+													data-wp-class--is-empty="context.cell.empty"
+													data-wp-class--is-selected="context.cell.selected"
+													data-wp-class--in-range="context.cell.inRange"
+													data-wp-bind--disabled="context.cell.disabled"
+													data-wp-on--click="actions.pickDay"
+													data-wp-text="context.cell.day"
+												></button>
+											</template>
+										</div>
+									</div>
+								</template>
+							</div>
+						</div>
+					</div>
+
+					<?php if ( $with_guests ) : ?>
+						<div class="tts-field tts-field-guests">
+							<div class="tts-field-body">
+								<label><span class="tts-field-icon tts-icon-guests" aria-hidden="true"></span><?php esc_html_e( 'Viesi', 'tripthis-search' ); ?></label>
+								<div class="tts-guests">
+									<span class="tts-guest-group">
+										<span class="tts-guest-label"><?php esc_html_e( 'Pieaugušie', 'tripthis-search' ); ?></span>
+										<select data-wp-on--change="actions.setAdults" data-wp-bind--value="state.form.adults">
+											<?php for ( $i = 1; $i <= 8; $i++ ) : ?>
+												<option value="<?php echo esc_attr( $i ); ?>" <?php selected( 2, $i ); ?>><?php echo esc_html( $i ); ?></option>
+											<?php endfor; ?>
+										</select>
+									</span>
+									<span class="tts-guest-group">
+										<span class="tts-guest-label"><?php esc_html_e( 'Bērni', 'tripthis-search' ); ?></span>
+										<select data-wp-on--change="actions.setChildren" data-wp-bind--value="state.form.children">
+											<?php for ( $i = 0; $i <= 8; $i++ ) : ?>
+												<option value="<?php echo esc_attr( $i ); ?>"><?php echo esc_html( $i ); ?></option>
+											<?php endfor; ?>
+										</select>
+									</span>
+								</div>
+							</div>
+						</div>
+					<?php endif; ?>
+
+					<button type="button" class="tts-submit btn-search" data-wp-class--is-loading="state.loading" data-wp-on--click="actions.submit">
+						<span><?php esc_html_e( 'Meklēt', 'tripthis-search' ); ?></span>
+					</button>
+
+				</div>
+			</div>
+		</div>
+		<?php
+	}
+
+	private function render_results_popup() {
+		?>
+		<aside class="tts-results" data-wp-class--is-open="state.resultsOpen" data-wp-bind--aria-hidden="!state.resultsOpen" aria-label="<?php esc_attr_e( 'Meklēšanas rezultāti', 'tripthis-search' ); ?>">
+			<div class="tts-results-head">
+				<h2 class="tts-results-title">
+					<?php esc_html_e( 'Rezultāti', 'tripthis-search' ); ?>
+					<span class="tts-count" data-wp-text="state.total">0</span>
+				</h2>
+				<button type="button" class="tts-close" data-wp-on--click="actions.closeResults" aria-label="<?php esc_attr_e( 'Aizvērt', 'tripthis-search' ); ?>">&times;</button>
+			</div>
+			<div class="tts-results-body">
+				<p class="tts-loading" hidden data-wp-bind--hidden="!state.loading"><?php esc_html_e( 'Meklējam…', 'tripthis-search' ); ?></p>
+				<p class="tts-empty" hidden data-wp-bind--hidden="!state.showEmpty"><?php esc_html_e( 'Nekas netika atrasts. Mēģiniet mainīt meklēšanas kritērijus.', 'tripthis-search' ); ?></p>
+				<div class="tts-results-scroll" data-wp-on--scroll="actions.onResultsScroll">
+					<template data-wp-each--offer="state.visibleResults" data-wp-each-key="context.offer.id">
+						<article class="tts-card">
+							<div class="tts-card-img">
+								<img loading="lazy" data-wp-bind--src="context.offer.image" data-wp-bind--alt="context.offer.title" data-wp-bind--hidden="!context.offer.image">
+							</div>
+							<div class="tts-card-body">
+								<h3 class="tts-card-title" data-wp-text="context.offer.title"></h3>
+								<button type="button" class="tts-details" data-wp-on--click="actions.openOffer"><?php esc_html_e( 'Show details', 'tripthis-search' ); ?></button>
+							</div>
+						</article>
+					</template>
+				</div>
+				<button type="button" class="tts-scroll-btn tts-scroll-left" hidden data-wp-bind--hidden="!state.canScrollLeft" data-wp-on--click="actions.scrollResultsLeft" aria-label="<?php esc_attr_e( 'Ritināt pa kreisi', 'tripthis-search' ); ?>"><i class="eicon-chevron-left" aria-hidden="true"></i></button>
+				<button type="button" class="tts-scroll-btn tts-scroll-right" hidden data-wp-bind--hidden="!state.showRightChevron" data-wp-on--click="actions.scrollResultsRight" aria-label="<?php esc_attr_e( 'Ritināt pa labi', 'tripthis-search' ); ?>"><i class="eicon-chevron-right" aria-hidden="true"></i></button>
+			</div>
+		</aside>
+		<?php
+	}
+
+	/* -------------------------------------------------------------------------
+	 * AJAX: taxonomy suggestions
+	 * ---------------------------------------------------------------------- */
+
+	public function ajax_suggest() {
+		check_ajax_referer( self::NONCE_KEY, 'nonce' );
+
+		$term = isset( $_GET['term'] ) ? sanitize_text_field( wp_unslash( $_GET['term'] ) ) : '';
+
+		if ( mb_strlen( $term ) < 2 ) {
+			wp_send_json_success( array( 'items' => array() ) );
+		}
+
+		$taxonomies = $this->get_taxonomies();
+
+		$terms = get_terms(
+			array(
+				'taxonomy'   => array_keys( $taxonomies ),
+				'name__like' => $term,
+				'hide_empty' => true,
+				'number'     => 10,
+				'orderby'    => 'count',
+				'order'      => 'DESC',
+			)
+		);
+
+		$items = array();
+		if ( ! is_wp_error( $terms ) ) {
+			foreach ( $terms as $t ) {
+				$items[] = array(
+					'key'      => $t->taxonomy . '-' . $t->term_id,
+					'id'       => $t->term_id,
+					'tax'      => $t->taxonomy,
+					'taxLabel' => isset( $taxonomies[ $t->taxonomy ] ) ? $taxonomies[ $t->taxonomy ] : $t->taxonomy,
+					'name'     => $t->name,
+				);
+			}
+		}
+
+		wp_send_json_success( array( 'items' => $items ) );
+	}
+
+	/* -------------------------------------------------------------------------
+	 * AJAX: search
+	 * ---------------------------------------------------------------------- */
+
+	public function ajax_search() {
+		check_ajax_referer( self::NONCE_KEY, 'nonce' );
+
+		$post_types = $this->get_post_types();
+		$type       = isset( $_POST['type'] ) ? sanitize_key( $_POST['type'] ) : '';
+
+		if ( ! isset( $post_types[ $type ] ) ) {
+			wp_send_json_error( array( 'message' => 'Invalid offer type.' ), 400 );
+		}
+
+		$args = array(
+			'post_type'      => $post_types[ $type ],
+			'post_status'    => 'publish',
+			'posts_per_page' => (int) apply_filters( 'tripthis_search_max_results', 50 ),
+			'fields'         => 'ids',
+		);
+
+		// --- Taxonomy filter (country / city, multiple terms, OR between groups).
+		$taxonomies = $this->get_taxonomies();
+		$terms_in   = isset( $_POST['terms'] ) && is_array( $_POST['terms'] ) ? wp_unslash( $_POST['terms'] ) : array();
+		$tax_query  = array();
+
+		foreach ( $terms_in as $tax => $ids ) {
+			$tax = sanitize_key( $tax );
+			if ( ! isset( $taxonomies[ $tax ] ) || ! is_array( $ids ) ) {
+				continue;
+			}
+			$ids = array_filter( array_map( 'absint', $ids ) );
+			if ( $ids ) {
+				$tax_query[] = array(
+					'taxonomy' => $tax,
+					'field'    => 'term_id',
+					'terms'    => $ids,
+				);
+			}
+		}
+
+		if ( $tax_query ) {
+			if ( count( $tax_query ) > 1 ) {
+				$tax_query['relation'] = 'OR';
+			}
+			$args['tax_query'] = $tax_query;
+		}
+
+		// --- Date filter: offer availability window must overlap the requested range.
+		$meta_query = array();
+		$date_keys  = $this->get_date_meta_keys();
+		$date_from  = $this->sanitize_date( isset( $_POST['date_from'] ) ? wp_unslash( $_POST['date_from'] ) : '' );
+		$date_to    = $this->sanitize_date( isset( $_POST['date_to'] ) ? wp_unslash( $_POST['date_to'] ) : '' );
+
+		if ( $date_keys && ! empty( $date_keys['from'] ) && ! empty( $date_keys['to'] ) && ( $date_from || $date_to ) ) {
+			$strict = (bool) apply_filters( 'tripthis_search_strict_dates', false );
+
+			if ( $date_from && $date_to ) {
+				// Offer availability window must overlap the requested range.
+				$meta_query[] = $this->date_clause( $date_keys['from'], $date_to, '<=', $strict );
+				$meta_query[] = $this->date_clause( $date_keys['to'], $date_from, '>=', $strict );
+			} elseif ( $date_from ) {
+				$meta_query[] = $this->date_clause( $date_keys['to'], $date_from, '>=', $strict );
+			} else {
+				$meta_query[] = $this->date_clause( $date_keys['from'], $date_to, '<=', $strict );
+			}
+		}
+
+		// --- Guest capacity filter (packages only).
+		if ( 'packages' === $type ) {
+			$guest_keys = $this->get_guest_meta_keys();
+			$adults     = isset( $_POST['adults'] ) ? absint( $_POST['adults'] ) : 0;
+			$children   = isset( $_POST['children'] ) ? absint( $_POST['children'] ) : 0;
+
+			if ( $guest_keys && ! empty( $guest_keys['adults'] ) && $adults > 0 ) {
+				$meta_query[] = array(
+					'key'     => $guest_keys['adults'],
+					'value'   => $adults,
+					'compare' => '>=',
+					'type'    => 'NUMERIC',
+				);
+			}
+			if ( $guest_keys && ! empty( $guest_keys['children'] ) && $children > 0 ) {
+				$meta_query[] = array(
+					'key'     => $guest_keys['children'],
+					'value'   => $children,
+					'compare' => '>=',
+					'type'    => 'NUMERIC',
+				);
+			}
+		}
+
+		if ( $meta_query ) {
+			if ( count( $meta_query ) > 1 ) {
+				$meta_query['relation'] = 'AND';
+			}
+			$args['meta_query'] = $meta_query;
+		}
+
+		/**
+		 * Final chance to adjust the query (e.g. different date storage, ordering).
+		 *
+		 * @param array  $args WP_Query args.
+		 * @param string $type Offer type key (experience|packages).
+		 */
+		$args = apply_filters( 'tripthis_search_query_args', $args, $type );
+
+		$query = new WP_Query( $args );
+
+		$items = array();
+		foreach ( $query->posts as $post_id ) {
+			$items[] = array(
+				'id'    => (int) $post_id,
+				// Decode entities: titles are rendered via textContent client-side.
+				'title' => html_entity_decode( get_the_title( $post_id ), ENT_QUOTES, 'UTF-8' ),
+				'url'   => get_permalink( $post_id ),
+				'image' => get_the_post_thumbnail_url( $post_id, 'medium_large' ) ?: '',
+			);
+		}
+
+		wp_send_json_success(
+			array(
+				'total' => (int) $query->found_posts,
+				'items' => $items,
+			)
+		);
+	}
+
+	/**
+	 * Build one date meta comparison. In non-strict mode, posts whose date
+	 * meta is missing or empty also match (date data is sparsely populated).
+	 *
+	 * @param string $key     Meta key.
+	 * @param string $value   Y-m-d comparison value.
+	 * @param string $compare '<=' or '>='.
+	 * @param bool   $strict  Require populated date meta.
+	 * @return array meta_query clause.
+	 */
+	private function date_clause( $key, $value, $compare, $strict ) {
+		$comparison = array(
+			'key'     => $key,
+			'value'   => $value,
+			'compare' => $compare,
+			'type'    => 'DATE',
+		);
+
+		if ( $strict ) {
+			return $comparison;
+		}
+
+		return array(
+			'relation' => 'OR',
+			$comparison,
+			array(
+				'key'     => $key,
+				'compare' => 'NOT EXISTS',
+			),
+			array(
+				'key'     => $key,
+				'value'   => '',
+				'compare' => '=',
+			),
+		);
+	}
+
+	/**
+	 * @param string $value Raw date input.
+	 * @return string Y-m-d or empty string.
+	 */
+	private function sanitize_date( $value ) {
+		$value = sanitize_text_field( $value );
+		return preg_match( '/^\d{4}-\d{2}-\d{2}$/', $value ) ? $value : '';
+	}
+}
+
+TripThis_Search::instance();
