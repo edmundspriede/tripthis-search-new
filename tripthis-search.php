@@ -422,7 +422,7 @@ final class TripThis_Search {
 		$with_dates = ( 'jaunumi' !== $type );
 		?>
 		<div
-			class="tts-form-wrap"
+			class="tts-form-wrap tts-form-<?php echo esc_attr( $type ); ?>"
 			data-wp-context='{"type":"<?php echo esc_attr( $type ); ?>"}'
 			data-wp-bind--hidden="!state.isFormActive"
 			<?php echo $hidden ? 'hidden' : ''; ?>
