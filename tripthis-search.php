@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       TripThis Search
- * Description:       AJAX search for TripThis travel offers (experiences & packages) built on admin-ajax nopriv endpoints and the WordPress Interactivity API. Use the [tripthis_search] shortcode.
+ * Description:       AJAX search for TripThis travel offers (experiences & packages) built on admin-ajax nopriv endpoints and the WordPress Interactivity API. Use the [tripthis_search] shortcode, optionally with a `types` attribute to pick which CPT forms to show, e.g. [tripthis_search types="experience,hotel,offers"].
  * Version:           1.0.0
  * Requires at least: 6.5
  * Requires PHP:      7.4
@@ -71,10 +71,107 @@ final class TripThis_Search {
 			array(
 				'experience' => 'experience',
 				'packages'   => 'packages',
+				'hotel'      => 'hotel',
 				'latvija'    => 'offers',
 				'jaunumi'    => 'post',
 			)
 		);
+	}
+
+	/**
+	 * Tab label for each offer type. This is also the canonical, ordered list
+	 * of types the shortcode knows how to render; a `types` shortcode attribute
+	 * may only pick from these keys. Filterable so labels/order can be adapted
+	 * (add a matching entry to `tripthis_search_post_types` for new types).
+	 */
+	public function get_type_labels() {
+		return apply_filters(
+			'tripthis_search_type_labels',
+			array(
+				'experience' => __( 'AKTĪVIE CEĻOJUMI', 'tripthis-search' ),
+				'packages'   => __( 'ATPŪTAS CEĻOJUMI', 'tripthis-search' ),
+				'hotel'      => __( 'VIESNĪCAS', 'tripthis-search' ),
+				'latvija'    => __( 'LATVIJA', 'tripthis-search' ),
+				'jaunumi'    => __( 'JAUNUMI', 'tripthis-search' ),
+			)
+		);
+	}
+
+	/**
+	 * The types shown when the shortcode is used without a `types` attribute.
+	 * Kept to the original four for backward compatibility — `hotel` is opt-in.
+	 */
+	public function get_default_types() {
+		return apply_filters(
+			'tripthis_search_default_types',
+			array( 'experience', 'packages', 'latvija', 'jaunumi' )
+		);
+	}
+
+	/**
+	 * Types that render the guests selector (adults / children).
+	 */
+	public function type_has_guests( $type ) {
+		return in_array( $type, (array) apply_filters( 'tripthis_search_guest_types', array( 'packages' ) ), true );
+	}
+
+	/**
+	 * Types that render the date-range picker. All but "jaunumi" (news) by default.
+	 */
+	public function type_has_dates( $type ) {
+		$without = (array) apply_filters( 'tripthis_search_dateless_types', array( 'jaunumi' ) );
+		return ! in_array( $type, $without, true );
+	}
+
+	/**
+	 * Resolve the ordered list of types to render from the shortcode's `types`
+	 * attribute. Accepts comma-separated keys and a few friendly aliases
+	 * (package, hotels, offers, posts). Unknown/duplicate entries are dropped;
+	 * an empty or fully-invalid value falls back to the default set.
+	 *
+	 * @param array|string $atts Shortcode attributes.
+	 * @return array Ordered list of valid type keys.
+	 */
+	private function resolve_types( $atts ) {
+		$atts = shortcode_atts( array( 'types' => '' ), (array) $atts, 'tripthis_search' );
+
+		$requested = array_filter( array_map( 'trim', explode( ',', (string) $atts['types'] ) ) );
+		if ( empty( $requested ) ) {
+			return $this->get_default_types();
+		}
+
+		$labels  = $this->get_type_labels();
+		$aliases = apply_filters(
+			'tripthis_search_type_aliases',
+			array(
+				'experience'  => 'experience',
+				'experiences' => 'experience',
+				'package'     => 'packages',
+				'packages'    => 'packages',
+				'hotel'       => 'hotel',
+				'hotels'      => 'hotel',
+				'offers'      => 'latvija',
+				'offer'       => 'latvija',
+				'latvija'     => 'latvija',
+				'post'        => 'jaunumi',
+				'posts'       => 'jaunumi',
+				'news'        => 'jaunumi',
+				'jaunumi'     => 'jaunumi',
+			)
+		);
+
+		$selected = array();
+		foreach ( $requested as $raw ) {
+			$key = strtolower( $raw );
+			if ( isset( $aliases[ $key ] ) ) {
+				$key = $aliases[ $key ];
+			}
+			if ( isset( $labels[ $key ] ) && ! in_array( $key, $selected, true ) ) {
+				$selected[] = $key;
+			}
+		}
+
+		return $selected ? $selected : $this->get_default_types();
 	}
 
 	/**
@@ -280,6 +377,20 @@ final class TripThis_Search {
 	private function enqueue_assets() {
 		wp_enqueue_style( 'tripthis-search' );
 		wp_enqueue_script_module( 'tripthis-search-view' );
+	}
+
+	/**
+	 * Seed the Interactivity API state for the rendered forms. Called from the
+	 * shortcode (which knows the selected types) so `forms`/`activeTab` match
+	 * exactly the pills and forms present in the DOM.
+	 *
+	 * @param array $types Ordered list of type keys being rendered.
+	 */
+	private function init_state( $types ) {
+		$types = array_values( array_filter( (array) $types ) );
+		if ( empty( $types ) ) {
+			$types = $this->get_default_types();
+		}
 
 		$months = array(
 			__( 'Janvāris', 'tripthis-search' ),
@@ -296,12 +407,20 @@ final class TripThis_Search {
 			__( 'Decembris', 'tripthis-search' ),
 		);
 
+		$forms = array();
+		foreach ( $types as $type ) {
+			$forms[ $type ] = array_merge(
+				$this->form_defaults(),
+				array( 'cats' => $this->get_category_options( $type ) )
+			);
+		}
+
 		wp_interactivity_state(
 			self::NS,
 			array(
 				'ajaxUrl'    => admin_url( 'admin-ajax.php' ),
 				'nonce'      => wp_create_nonce( self::NONCE_KEY ),
-				'activeTab'  => 'experience',
+				'activeTab'  => $types[0],
 				'resultsType' => '',
 				'results'    => array(),
 				'total'      => 0,
@@ -311,18 +430,7 @@ final class TripThis_Search {
 				'resultsOpen' => false,
 				'canScrollLeft'  => false,
 				'canScrollRight' => false,
-				'forms'      => array(
-					'experience' => $this->form_defaults(),
-					'packages'   => $this->form_defaults(),
-					'latvija'    => array_merge(
-						$this->form_defaults(),
-						array( 'cats' => $this->get_category_options( 'latvija' ) )
-					),
-					'jaunumi'    => array_merge(
-						$this->form_defaults(),
-						array( 'cats' => $this->get_category_options( 'jaunumi' ) )
-					),
-				),
+				'forms'      => $forms,
 				'i18n'       => array(
 					'datesPlaceholder' => __( 'Izvēlieties datumus', 'tripthis-search' ),
 					'months'           => $months,
@@ -356,8 +464,12 @@ final class TripThis_Search {
 	 * Markup
 	 * ---------------------------------------------------------------------- */
 
-	public function render_shortcode() {
+	public function render_shortcode( $atts = array() ) {
+		$types  = $this->resolve_types( $atts );
+		$labels = $this->get_type_labels();
+
 		$this->enqueue_assets();
+		$this->init_state( $types );
 
 		ob_start();
 		?>
@@ -368,41 +480,23 @@ final class TripThis_Search {
 			data-wp-on-document--click="actions.onDocClick"
 			data-wp-on-document--keydown="actions.onKeydown"
 		>
+			<?php if ( count( $types ) > 1 ) : ?>
 			<div class="tts-pills" role="tablist" aria-label="<?php esc_attr_e( 'Piedāvājuma veids', 'tripthis-search' ); ?>">
-				<button
-					type="button" role="tab" class="tts-pill is-active"
-					data-wp-context='{"tab":"experience"}'
-					data-wp-class--is-active="state.isTabActive"
-					data-wp-bind--aria-selected="state.isTabActive"
-					data-wp-on--click="actions.setTab"
-				><?php esc_html_e( 'AKTĪVIE CEĻOJUMI', 'tripthis-search' ); ?></button>
-				<button
-					type="button" role="tab" class="tts-pill"
-					data-wp-context='{"tab":"packages"}'
-					data-wp-class--is-active="state.isTabActive"
-					data-wp-bind--aria-selected="state.isTabActive"
-					data-wp-on--click="actions.setTab"
-				><?php esc_html_e( 'ATPŪTAS CEĻOJUMI', 'tripthis-search' ); ?></button>
-				<button
-					type="button" role="tab" class="tts-pill"
-					data-wp-context='{"tab":"latvija"}'
-					data-wp-class--is-active="state.isTabActive"
-					data-wp-bind--aria-selected="state.isTabActive"
-					data-wp-on--click="actions.setTab"
-				><?php esc_html_e( 'LATVIJA', 'tripthis-search' ); ?></button>
-				<button
-					type="button" role="tab" class="tts-pill"
-					data-wp-context='{"tab":"jaunumi"}'
-					data-wp-class--is-active="state.isTabActive"
-					data-wp-bind--aria-selected="state.isTabActive"
-					data-wp-on--click="actions.setTab"
-				><?php esc_html_e( 'JAUNUMI', 'tripthis-search' ); ?></button>
+				<?php foreach ( $types as $i => $type ) : ?>
+					<button
+						type="button" role="tab" class="tts-pill<?php echo 0 === $i ? ' is-active' : ''; ?>"
+						data-wp-context='<?php echo esc_attr( wp_json_encode( array( 'tab' => $type ) ) ); ?>'
+						data-wp-class--is-active="state.isTabActive"
+						data-wp-bind--aria-selected="state.isTabActive"
+						data-wp-on--click="actions.setTab"
+					><?php echo esc_html( isset( $labels[ $type ] ) ? $labels[ $type ] : $type ); ?></button>
+				<?php endforeach; ?>
 			</div>
+			<?php endif; ?>
 
-			<?php $this->render_form( 'experience', false ); ?>
-			<?php $this->render_form( 'packages', true ); ?>
-			<?php $this->render_form( 'latvija', false ); ?>
-			<?php $this->render_form( 'jaunumi', false ); ?>
+			<?php foreach ( $types as $i => $type ) : ?>
+				<?php $this->render_form( $type, $this->type_has_guests( $type ), 0 === $i ); ?>
+			<?php endforeach; ?>
 
 			<?php $this->render_results_popup(); ?>
 		</div>
@@ -411,15 +505,16 @@ final class TripThis_Search {
 	}
 
 	/**
-	 * One search form (experience or packages).
+	 * One search form for an offer type.
 	 *
 	 * @param string $type        Offer type key.
 	 * @param bool   $with_guests Whether to render the guests selector.
+	 * @param bool   $active      Whether this is the initially visible form.
 	 */
-	private function render_form( $type, $with_guests ) {
-		$hidden     = 'experience' !== $type;
+	private function render_form( $type, $with_guests, $active = false ) {
+		$hidden     = ! $active;
 		$with_cats  = ( '' !== $this->get_category_taxonomy( $type ) );
-		$with_dates = ( 'jaunumi' !== $type );
+		$with_dates = $this->type_has_dates( $type );
 		?>
 		<div
 			class="tts-form-wrap tts-form-<?php echo esc_attr( $type ); ?>"
